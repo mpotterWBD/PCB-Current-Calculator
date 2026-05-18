@@ -60,8 +60,9 @@
     height: 1fr;
 }
 
-/* ── Add Component modal ─────────────────────────────────── */
-AddComponentScreen {
+/* ── Modals ──────────────────────────────────────────────── */
+AddComponentScreen,
+AddSubElementScreen {
     align: center middle;
 }
 
