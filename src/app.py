@@ -12,7 +12,6 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Header, Input, Label, Static
 
-SAVE_FILE = Path("components.json")
 
 
 @dataclass
@@ -94,19 +93,23 @@ class AddComponentScreen(ModalScreen):
 class AddSubElementScreen(ModalScreen):
     BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
 
-    def __init__(self, component_label: str) -> None:
+    def __init__(self, component_label: str, existing: SubElement | None = None) -> None:
         super().__init__()
         self._component_label = component_label
+        self._existing = existing
 
     def compose(self) -> ComposeResult:
+        ex = self._existing
+        verb = "Edit" if ex else "Add"
+        btn_label = "Save" if ex else "Add"
         with Vertical(id="dialog"):
-            yield Static(f"Add Sub-Element  →  {self._component_label}", id="dialog_title")
+            yield Static(f"{verb} Sub-Element  \u2192  {self._component_label}", id="dialog_title")
             yield Label("Label")
-            yield Input(placeholder="e.g. Core, Oscillator, GPIO, ADC", id="inp_label")
+            yield Input(value=ex.label if ex else "", placeholder="e.g. Core, Oscillator, GPIO, ADC", id="inp_label")
             yield Label("Current Draw (mA)")
-            yield Input(placeholder="e.g. 35", id="inp_current_ma", type="number")
+            yield Input(value=str(ex.current_ma) if ex else "", placeholder="e.g. 35", id="inp_current_ma", type="number")
             with Horizontal(id="dialog_buttons"):
-                yield Button("Add", variant="primary", id="btn_add")
+                yield Button(btn_label, variant="primary", id="btn_add")
                 yield Button("Cancel", variant="default", id="btn_cancel")
 
     def action_cancel(self) -> None:
@@ -143,11 +146,13 @@ class PCBCurrentCalculatorApp(App):
     TITLE = "PCB Current Calculator"
 
     BINDINGS = [
+        Binding("ctrl+n", "new", "New", show=True),
+        Binding("ctrl+o", "open", "Open", show=True),
+        Binding("ctrl+s", "save", "Save", show=True),
         Binding("a", "add_component", "Add Component", show=True),
         Binding("s", "add_sub_element", "Add Sub-Element", show=True),
         Binding("e", "edit_row", "Edit", show=True),
         Binding("delete", "delete_row", "Delete", show=True),
-        Binding("ctrl+s", "save", "Save", show=True),
         Binding("q", "quit", "Quit", show=True, priority=True),
     ]
 
@@ -155,15 +160,20 @@ class PCBCurrentCalculatorApp(App):
         super().__init__(*args, **kwargs)
         self._components: list[Component] = []
         self._row_map: list[tuple[int, int | None]] = []
+        self._current_file: Path | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal(id="toolbar"):
-            yield Button("+ Add Component  [a]", variant="primary", id="btn_add")
-            yield Button("+ Add Sub-Element  [s]", variant="default", id="btn_add_sub")
-            yield Button("Edit  [e]", variant="warning", id="btn_edit")
-            yield Button("Delete  [del]", variant="error", id="btn_delete")
+            yield Button("New", variant="default", id="btn_new")
+            yield Button("Open", variant="default", id="btn_open")
             yield Button("Save", variant="success", id="btn_save")
+            yield Button("Save As", variant="success", id="btn_save_as")
+            yield Static("│", id="toolbar_sep")
+            yield Button("+ Component", variant="primary", id="btn_add")
+            yield Button("+ Sub-Element", variant="default", id="btn_add_sub")
+            yield Button("Edit", variant="warning", id="btn_edit")
+            yield Button("Delete", variant="error", id="btn_delete")
             yield Static("", id="save_status")
         with Horizontal(id="main"):
             with Vertical(id="components_panel"):
@@ -181,8 +191,7 @@ class PCBCurrentCalculatorApp(App):
         st = self.query_one("#summary_table", DataTable)
         st.add_columns("Rail (V)", "Total (mA)", "Total (A)")
 
-        if SAVE_FILE.exists():
-            self._load()
+
 
     def _refresh_tables(self) -> None:
         ct = self.query_one("#components_table", DataTable)
@@ -224,8 +233,16 @@ class PCBCurrentCalculatorApp(App):
                 f"{total_ma / 1000:.3f}",
             )
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "btn_add":
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "btn_new":
+            self.action_new()
+        elif event.button.id == "btn_open":
+            await self.action_open()
+        elif event.button.id == "btn_save":
+            await self.action_save()
+        elif event.button.id == "btn_save_as":
+            await self.action_save_as()
+        elif event.button.id == "btn_add":
             self.action_add_component()
         elif event.button.id == "btn_add_sub":
             self.action_add_sub_element()
@@ -233,8 +250,6 @@ class PCBCurrentCalculatorApp(App):
             self.action_edit_row()
         elif event.button.id == "btn_delete":
             self.action_delete_row()
-        elif event.button.id == "btn_save":
-            self.action_save()
 
     def action_add_component(self) -> None:
         def handle_result(component: Component | None) -> None:
@@ -322,15 +337,69 @@ class PCBCurrentCalculatorApp(App):
             self._mark_unsaved()
             self.notify(f"Removed '{removed_sub.label}' from {comp.designator}")
 
-    def action_save(self) -> None:
+    async def _pick_file(self, mode: str, title: str, initialfile: str = "components.json") -> str | None:
+        import asyncio
+        import tkinter as tk
+        from tkinter import filedialog
+
+        def _show() -> str:
+            root = tk.Tk()
+            root.withdraw()
+            root.wm_attributes("-topmost", True)
+            filetypes = [("JSON files", "*.json"), ("All files", "*.*")]
+            if mode == "open":
+                path = filedialog.askopenfilename(title=title, filetypes=filetypes)
+            else:
+                path = filedialog.asksaveasfilename(
+                    title=title,
+                    defaultextension=".json",
+                    filetypes=filetypes,
+                    initialfile=initialfile,
+                )
+            root.destroy()
+            return path
+
+        path = await asyncio.to_thread(_show)
+        return path or None
+
+    def action_new(self) -> None:
+        self._components = []
+        self._current_file = None
+        self._row_map = []
+        self._refresh_tables()
+        self.sub_title = ""
+        self.query_one("#save_status", Static).update("New file — unsaved")
+        self.notify("New project started")
+
+    async def action_open(self) -> None:
+        path = await self._pick_file("open", "Open Components File")
+        if path:
+            self._current_file = Path(path)
+            self._load()
+
+    async def action_save(self) -> None:
+        if self._current_file is None:
+            await self.action_save_as()
+        else:
+            self._do_save()
+
+    async def action_save_as(self) -> None:
+        initial = self._current_file.name if self._current_file else "components.json"
+        path = await self._pick_file("save", "Save Components File", initialfile=initial)
+        if path:
+            self._current_file = Path(path)
+            self._do_save()
+
+    def _do_save(self) -> None:
         data = [asdict(c) for c in self._components]
-        SAVE_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        self.query_one("#save_status", Static).update(f"Saved → {SAVE_FILE}")
-        self.notify(f"Saved {len(self._components)} component(s) to {SAVE_FILE}")
+        self._current_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        self.sub_title = self._current_file.name
+        self.query_one("#save_status", Static).update(f"Saved \u2192 {self._current_file.name}")
+        self.notify(f"Saved {len(self._components)} component(s) to {self._current_file.name}")
 
     def _load(self) -> None:
         try:
-            data = json.loads(SAVE_FILE.read_text(encoding="utf-8"))
+            data = json.loads(self._current_file.read_text(encoding="utf-8"))
             self._components = [
                 Component(
                     designator=item["designator"],
@@ -342,10 +411,12 @@ class PCBCurrentCalculatorApp(App):
                 for item in data
             ]
             self._refresh_tables()
-            self.query_one("#save_status", Static).update(f"Loaded ← {SAVE_FILE}")
-            self.notify(f"Loaded {len(self._components)} component(s) from {SAVE_FILE}")
+            self.sub_title = self._current_file.name
+            self.query_one("#save_status", Static).update(f"Loaded \u2190 {self._current_file.name}")
+            self.notify(f"Loaded {len(self._components)} component(s) from {self._current_file.name}")
         except Exception as exc:
-            self.notify(f"Could not load save file: {exc}", severity="error")
+            self.notify(f"Could not load file: {exc}", severity="error")
 
     def _mark_unsaved(self) -> None:
-        self.query_one("#save_status", Static).update("Unsaved changes  —  ctrl+s to save")
+        file_hint = f"  [{self._current_file.name}]" if self._current_file else ""
+        self.query_one("#save_status", Static).update(f"Unsaved changes{file_hint} \u2014 ctrl+s to save")
