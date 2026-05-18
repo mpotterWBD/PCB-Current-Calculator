@@ -1,0 +1,99 @@
+/* ── Toolbar ─────────────────────────────────────────────── */
+#toolbar {
+    height: auto;
+    padding: 0 1;
+    background: $panel;
+    border-bottom: solid $primary-darken-2;
+    align: left middle;
+}
+
+#toolbar Button {
+    margin: 0 1 0 0;
+}
+
+#save_status {
+    color: $text-muted;
+    margin-left: 2;
+    padding: 0 1;
+}
+
+/* ── Main split ──────────────────────────────────────────── */
+#main {
+    height: 1fr;
+    padding: 1;
+}
+
+/* ── Components panel ────────────────────────────────────── */
+#components_panel {
+    width: 2fr;
+    height: 1fr;
+    border: round $primary;
+    padding: 1;
+    margin-right: 1;
+}
+
+#components_title {
+    text-style: bold underline;
+    color: $primary;
+    padding-bottom: 1;
+}
+
+#components_table {
+    height: 1fr;
+}
+
+/* ── Summary panel ───────────────────────────────────────── */
+#summary_panel {
+    width: 1fr;
+    height: 1fr;
+    border: round $success;
+    padding: 1;
+}
+
+#summary_title {
+    text-style: bold underline;
+    color: $success;
+    padding-bottom: 1;
+}
+
+#summary_table {
+    height: 1fr;
+}
+
+/* ── Add Component modal ─────────────────────────────────── */
+AddComponentScreen {
+    align: center middle;
+}
+
+#dialog {
+    width: 55;
+    height: auto;
+    background: $surface;
+    border: round $primary;
+    padding: 1 2;
+}
+
+#dialog_title {
+    text-style: bold;
+    color: $primary;
+    padding-bottom: 1;
+}
+
+#dialog Label {
+    color: $text-muted;
+    padding: 1 0 0 0;
+}
+
+#dialog Input {
+    margin-top: 0;
+}
+
+#dialog_buttons {
+    height: auto;
+    align: right middle;
+    padding-top: 1;
+}
+
+#dialog_buttons Button {
+    margin-left: 1;
+}
