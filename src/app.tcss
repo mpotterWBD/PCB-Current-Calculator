@@ -1,4 +1,44 @@
 /* ── Toolbar ─────────────────────────────────────────────── */
+
+/* Remove row/node highlight on hover and cursor for all tables and trees */
+DataTable:focus, Tree:focus {
+    background-tint: transparent 0%;
+}
+DataTable > .datatable--cursor {
+    background: transparent;
+    color: $primary-lighten-2;
+}
+DataTable > .datatable--hover {
+    background: transparent;
+    color: $text;
+}
+DataTable > .datatable--header-cursor {
+    background: transparent;
+    color: $primary-lighten-2;
+}
+DataTable > .datatable--header-hover {
+    background: transparent;
+    color: $text;
+}
+Tree > .tree--cursor {
+    background: transparent;
+    color: $primary-lighten-2;
+}
+Tree > .tree--highlight {
+    background: transparent;
+    color: $primary-lighten-2;
+}
+Tree > .tree--highlight-line {
+    background: transparent;
+    color: $primary-lighten-2;
+}
+Tree > .tree--guides-hover {
+    color: $text-muted;
+}
+Tree > .tree--label {
+    color: $text;
+}
+
 #toolbar {
     height: auto;
     padding: 0 1;
@@ -139,8 +179,49 @@ Button.-style-default:focus {
 /* ── Modals ──────────────────────────────────────────────── */
 AddComponentScreen,
 AddSubElementScreen,
-AddRegulatorScreen {
+AddRegulatorScreen,
+FilePickerScreen {
     align: center middle;
+}
+
+#fp_dialog {
+    width: 80;
+    height: 40;
+    background: $surface;
+    border: round $primary;
+    padding: 1 2;
+}
+
+#fp_title {
+    text-style: bold;
+    color: $primary;
+    padding-bottom: 0;
+}
+
+#fp_path_label {
+    color: $text-muted;
+    padding: 0 0 1 0;
+}
+
+#fp_tree {
+    height: 1fr;
+    border: round $primary-darken-2;
+    margin-bottom: 1;
+}
+
+#fp_dialog Label {
+    color: $text-muted;
+    padding: 0 0 0 0;
+}
+
+#fp_buttons {
+    height: auto;
+    align: right middle;
+    padding-top: 1;
+}
+
+#fp_buttons Button {
+    margin-left: 1;
 }
 
 #dialog {

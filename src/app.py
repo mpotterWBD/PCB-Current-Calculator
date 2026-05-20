@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import asyncio
 import json
-import sys
 import time
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
@@ -13,7 +11,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Footer, Header, Input, Label, Select, Static, TabbedContent, TabPane, Tree
+from textual.widgets import Button, DataTable, DirectoryTree, Footer, Header, Input, Label, Select, Static, TabbedContent, TabPane, Tree
 
 
 
@@ -438,6 +436,71 @@ class AddRegulatorScreen(ModalScreen):
         self._submit()
 
 
+class FilePickerScreen(ModalScreen):
+    """Native Textual file picker — no Tkinter, no subprocess."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+
+    def __init__(self, mode: str, title: str, start_path: Path, initialfile: str = "components.json") -> None:
+        super().__init__()
+        self._mode = mode          # "open" | "save"
+        self._fp_title = title
+        self._start = start_path
+        self._initialfile = initialfile
+        self._current_dir: Path = start_path
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="fp_dialog"):
+            yield Static(self._fp_title, id="fp_title")
+            yield Static(str(self._start), id="fp_path_label")
+            yield DirectoryTree(str(self._start), id="fp_tree")
+            if self._mode == "save":
+                yield Label("Filename")
+                yield Input(value=self._initialfile, placeholder="e.g. components.json", id="fp_name")
+            with Horizontal(id="fp_buttons"):
+                lbl = "Open" if self._mode == "open" else "Save"
+                var = "primary" if self._mode == "open" else "success"
+                yield Button(lbl, variant=var, id="fp_ok")
+                yield Button("Cancel", variant="default", id="fp_cancel")
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "fp_cancel":
+            self.dismiss(None)
+        elif event.button.id == "fp_ok":
+            self._submit()
+
+    def on_directory_tree_file_selected(self, event: DirectoryTree.FileSelected) -> None:
+        path = Path(str(event.path))
+        if self._mode == "open":
+            self.dismiss(str(path))
+        else:
+            self._current_dir = path.parent
+            self.query_one("#fp_path_label", Static).update(str(self._current_dir))
+            self.query_one("#fp_name", Input).value = path.name
+
+    def on_directory_tree_directory_selected(self, event: DirectoryTree.DirectorySelected) -> None:
+        self._current_dir = Path(str(event.path))
+        self.query_one("#fp_path_label", Static).update(str(self._current_dir))
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self._submit()
+
+    def _submit(self) -> None:
+        if self._mode == "open":
+            self.app.notify("Select a file by clicking it in the tree.", severity="warning")
+            return
+        name = self.query_one("#fp_name", Input).value.strip()
+        if not name:
+            self.app.notify("Enter a filename.", severity="error")
+            return
+        if not name.lower().endswith(".json"):
+            name += ".json"
+        self.dismiss(str(self._current_dir / name))
+
+
 class PowerTree(Tree):
     """Tree where the expand/collapse triangle requires a double-click to toggle."""
 
@@ -589,15 +652,15 @@ class PCBCurrentCalculatorApp(App):
                 f"{total_ma / 1000:.3f}",
             )
 
-    async def on_button_pressed(self, event: Button.Pressed) -> None:
+    def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn_new":
             self.action_new()
         elif event.button.id == "btn_open":
-            await self.action_open()
+            self.action_open()
         elif event.button.id == "btn_save":
-            await self.action_save()
+            self.action_save()
         elif event.button.id == "btn_save_as":
-            await self.action_save_as()
+            self.action_save_as()
         elif event.button.id == "btn_add":
             self.action_add_component()
         elif event.button.id == "btn_add_sub":
@@ -663,7 +726,6 @@ class PCBCurrentCalculatorApp(App):
     def action_add_sub_element(self) -> None:
         ct = self.query_one("#components_table", DataTable)
         if ct.row_count == 0:
-            self.notify("Add a component first.", severity="warning")
             return
         idx = ct.cursor_row
         if idx < 0 or idx >= len(self._row_map):
@@ -695,36 +757,11 @@ class PCBCurrentCalculatorApp(App):
             removed = self._components.pop(comp_idx)
             self._refresh_tables()
             self._mark_unsaved()
-            self.notify(f"Removed {removed.designator}  ({removed.part_number})")
         else:
             comp = self._components[comp_idx]
             removed_sub = comp.sub_elements.pop(sub_idx)
             self._refresh_tables()
             self._mark_unsaved()
-            self.notify(f"Removed '{removed_sub.label}' from {comp.designator}")
-
-    async def _pick_file(self, mode: str, title: str, initialfile: str = "components.json") -> str | None:
-        # Run the Tkinter dialog in a subprocess so it is fully independent of
-        # the console process — avoids the freeze where the dialog appears
-        # hidden behind the terminal on Windows.
-        fn = "askopenfilename" if mode == "open" else "asksaveasfilename"
-        script = (
-            "import tkinter as tk; from tkinter import filedialog; "
-            "root = tk.Tk(); root.withdraw(); root.wm_attributes('-topmost', True); "
-            f"path = filedialog.{fn}("
-            f"title={title!r}, "
-            "filetypes=[('JSON files', '*.json'), ('All files', '*.*')], "
-            f"defaultextension='.json', initialfile={initialfile!r}"
-            "); print(path or '', end=''); root.destroy()"
-        )
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-c", script,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        stdout, _ = await proc.communicate()
-        path = stdout.decode().strip()
-        return path or None
 
     def action_new(self) -> None:
         self._components = []
@@ -736,26 +773,33 @@ class PCBCurrentCalculatorApp(App):
         self._refresh_regulator_tree()
         self.sub_title = ""
         self.query_one("#save_status", Static).update("New file — unsaved")
-        self.notify("New project started")
 
-    async def action_open(self) -> None:
-        path = await self._pick_file("open", "Open Components File")
-        if path:
-            self._current_file = Path(path)
-            self._load()
+    def action_open(self) -> None:
+        start = self._current_file.parent if self._current_file else Path.cwd()
 
-    async def action_save(self) -> None:
+        def _handle(path: str | None) -> None:
+            if path:
+                self._current_file = Path(path)
+                self._load()
+
+        self.push_screen(FilePickerScreen("open", "Open Components File", start_path=start), _handle)
+
+    def action_save(self) -> None:
         if self._current_file is None:
-            await self.action_save_as()
+            self.action_save_as()
         else:
             self._do_save()
 
-    async def action_save_as(self) -> None:
+    def action_save_as(self) -> None:
+        start = self._current_file.parent if self._current_file else Path.cwd()
         initial = self._current_file.name if self._current_file else "components.json"
-        path = await self._pick_file("save", "Save Components File", initialfile=initial)
-        if path:
-            self._current_file = Path(path)
-            self._do_save()
+
+        def _handle(path: str | None) -> None:
+            if path:
+                self._current_file = Path(path)
+                self._do_save()
+
+        self.push_screen(FilePickerScreen("save", "Save Components File", start_path=start, initialfile=initial), _handle)
 
     def _do_save(self) -> None:
         data = {
@@ -792,7 +836,6 @@ class PCBCurrentCalculatorApp(App):
             self._refresh_regulator_tree()
             self.sub_title = self._current_file.name
             self.query_one("#save_status", Static).update(f"Loaded \u2190 {self._current_file.name}")
-            self.notify(f"Loaded {len(self._components)} component(s) from {self._current_file.name}")
         except Exception as exc:
             self.notify(f"Could not load file: {exc}", severity="error")
 
@@ -934,7 +977,6 @@ class PCBCurrentCalculatorApp(App):
 
     def _action_add_child_reg(self) -> None:
         if self._selected_reg is None:
-            self.notify("Select a regulator first.", severity="warning")
             return
         parent = self._selected_reg
         def handle(reg: Regulator | None) -> None:
@@ -946,7 +988,6 @@ class PCBCurrentCalculatorApp(App):
 
     def _action_edit_reg(self) -> None:
         if self._selected_reg is None:
-            self.notify("Select a regulator first.", severity="warning")
             return
         reg = self._selected_reg
         def handle(updated: Regulator | None) -> None:
@@ -960,7 +1001,6 @@ class PCBCurrentCalculatorApp(App):
 
     def _action_delete_reg(self) -> None:
         if self._selected_reg is None:
-            self.notify("Select a regulator first.", severity="warning")
             return
         reg = self._selected_reg
         if self._remove_regulator(self._regulators, reg):
@@ -968,7 +1008,6 @@ class PCBCurrentCalculatorApp(App):
             self._refresh_regulator_tree()
             self._clear_reg_detail()
             self._mark_unsaved()
-            self.notify(f"Removed {reg.designator}")
 
     def _action_toggle_assign(self) -> None:
         if self._selected_reg is None:
@@ -986,17 +1025,11 @@ class PCBCurrentCalculatorApp(App):
         comp = matching[idx]
         if comp.designator in reg.assigned_designators:
             reg.assigned_designators.remove(comp.designator)
-            self.notify(f"Unassigned {comp.designator} from {reg.designator}")
         else:
             all_assigned = self._get_all_assigned_designators()
             if comp.designator in all_assigned:
-                self.notify(
-                    f"{comp.designator} is already assigned to another regulator.",
-                    severity="warning",
-                )
                 return
             reg.assigned_designators.append(comp.designator)
-            self.notify(f"Assigned {comp.designator} to {reg.designator}")
         self._refresh_regulator_tree()
         self._update_reg_detail(reg)
         self._mark_unsaved()
