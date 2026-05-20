@@ -8,9 +8,9 @@ from pathlib import Path
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Footer, Header, Input, Label, Static
+from textual.widgets import Button, DataTable, Footer, Header, Input, Label, Select, Static, TabbedContent, TabPane, Tree
 
 
 
@@ -31,6 +31,130 @@ class Component:
     @property
     def total_current_ma(self) -> float:
         return self.current_ma + sum(s.current_ma for s in self.sub_elements)
+
+
+@dataclass
+class Regulator:
+    designator: str
+    part_number: str
+    conv_type: str          # "AC/DC" | "DC/DC"
+    reg_type: str           # "Linear" | "Switching"
+    vin: float
+    vout: float
+    iout_max_ma: float
+    efficiency_pct: float   # 0.0 = auto-compute for Linear (= Vout/Vin × 100)
+    theta_ja: float         # °C/W — used when thermal_method == "theta_ja"
+    ambient_temp_c: float   # °C
+    quiescent_ma: float     # mA self-consumption
+    # Thermal method: "none" | "theta_ja" | "derating" | "tj_pd"
+    thermal_method: str = "theta_ja"
+    derating_mw_per_c: float = 0.0   # mW/°C above 25 °C  → θJA = 1000 / derating
+    tj_max_c: float = 0.0            # max junction temp (°C) for tj_pd method
+    pd_max_mw: float = 0.0           # max power diss at 25 °C (mW) for tj_pd method
+    assigned_designators: list[str] = field(default_factory=list)
+    children: list[Regulator] = field(default_factory=list)
+
+    def effective_efficiency_pct(self) -> float:
+        if self.reg_type == "Linear":
+            return (self.vout / self.vin * 100) if self.vin > 0 else 100.0
+        return self.efficiency_pct if self.efficiency_pct > 0 else 85.0
+
+    def load_current_ma(self, comps: list[Component]) -> float:
+        """Total current drawn from this regulator's output rail."""
+        direct = sum(c.total_current_ma for c in comps if c.designator in self.assigned_designators)
+        child_input = sum(r.input_current_ma(comps) for r in self.children)
+        return direct + child_input + self.quiescent_ma
+
+    def input_current_ma(self, comps: list[Component]) -> float:
+        """Current consumed from the upstream supply."""
+        load = self.load_current_ma(comps)
+        if self.reg_type == "Linear":
+            return load
+        eff = self.effective_efficiency_pct() / 100
+        return (self.vout * load) / (self.vin * eff) if (self.vin > 0 and eff > 0) else load
+
+    def power_dissipation_mw(self, comps: list[Component]) -> float:
+        load = self.load_current_ma(comps)
+        if self.reg_type == "Linear":
+            return max(0.0, (self.vin - self.vout) * load)
+        eff = self.effective_efficiency_pct() / 100
+        pout = self.vout * load
+        return pout * (1.0 - eff) / eff if eff > 0 else 0.0
+
+    def _effective_theta_ja(self) -> float:
+        """Return effective θJA (°C/W) based on the chosen thermal method. 0 = unknown."""
+        m = self.thermal_method
+        if m == "theta_ja":
+            return self.theta_ja
+        if m == "derating":
+            # derating_mw_per_c is the slope of the power-vs-temp derating curve
+            # θJA (°C/W) = 1 / (derating in W/°C) = 1000 / (derating in mW/°C)
+            return (1000.0 / self.derating_mw_per_c) if self.derating_mw_per_c > 0 else 0.0
+        if m == "tj_pd":
+            # θJA = (Tj_max − 25 °C) / Pd_max_W
+            if self.pd_max_mw > 0 and self.tj_max_c > 25.0:
+                return (self.tj_max_c - 25.0) / (self.pd_max_mw / 1000.0)
+        return 0.0
+
+    def junction_temp_c(self, comps: list[Component]) -> float | None:
+        theta = self._effective_theta_ja()
+        if theta <= 0:
+            return None
+        return self.ambient_temp_c + (self.power_dissipation_mw(comps) / 1000.0) * theta
+
+    def utilization_pct(self, comps: list[Component]) -> float:
+        if self.iout_max_ma <= 0:
+            return 0.0
+        return self.load_current_ma(comps) / self.iout_max_ma * 100
+
+
+def _regulator_to_dict(r: Regulator) -> dict:
+    return {
+        "designator": r.designator,
+        "part_number": r.part_number,
+        "conv_type": r.conv_type,
+        "reg_type": r.reg_type,
+        "vin": r.vin,
+        "vout": r.vout,
+        "iout_max_ma": r.iout_max_ma,
+        "efficiency_pct": r.efficiency_pct,
+        "thermal_method": r.thermal_method,
+        "theta_ja": r.theta_ja,
+        "derating_mw_per_c": r.derating_mw_per_c,
+        "tj_max_c": r.tj_max_c,
+        "pd_max_mw": r.pd_max_mw,
+        "ambient_temp_c": r.ambient_temp_c,
+        "quiescent_ma": r.quiescent_ma,
+        "assigned_designators": r.assigned_designators,
+        "children": [_regulator_to_dict(c) for c in r.children],
+    }
+
+
+def _regulator_from_dict(d: dict) -> Regulator:
+    theta_ja = d.get("theta_ja", 0.0)
+    # Backward compat: files saved before thermal_method existed default to
+    # "theta_ja" if a theta_ja value was stored, otherwise "none".
+    default_method = "theta_ja" if theta_ja > 0 else "none"
+    r = Regulator(
+        designator=d["designator"],
+        part_number=d["part_number"],
+        conv_type=d.get("conv_type", "DC/DC"),
+        reg_type=d.get("reg_type", "Switching"),
+        vin=d["vin"],
+        vout=d["vout"],
+        iout_max_ma=d["iout_max_ma"],
+        efficiency_pct=d.get("efficiency_pct", 0.0),
+        theta_ja=theta_ja,
+        ambient_temp_c=d.get("ambient_temp_c", 25.0),
+        quiescent_ma=d.get("quiescent_ma", 0.0),
+        thermal_method=d.get("thermal_method", default_method),
+        derating_mw_per_c=d.get("derating_mw_per_c", 0.0),
+        tj_max_c=d.get("tj_max_c", 0.0),
+        pd_max_mw=d.get("pd_max_mw", 0.0),
+        assigned_designators=d.get("assigned_designators", []),
+    )
+    r.children = [_regulator_from_dict(c) for c in d.get("children", [])]
+    return r
 
 
 class AddComponentScreen(ModalScreen):
@@ -140,6 +264,170 @@ class AddSubElementScreen(ModalScreen):
         self._submit()
 
 
+class AddRegulatorScreen(ModalScreen):
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+
+    def __init__(self, existing: Regulator | None = None) -> None:
+        super().__init__()
+        self._existing = existing
+
+    def compose(self) -> ComposeResult:
+        ex = self._existing
+        title = "Edit Regulator" if ex else "Add Regulator"
+        btn_label = "Save" if ex else "Add"
+        with VerticalScroll(id="reg_dialog"):
+            yield Static(title, id="dialog_title")
+            yield Label("Designator")
+            yield Input(value=ex.designator if ex else "", placeholder="e.g. PS1, U10", id="inp_reg_desig")
+            yield Label("Part Number")
+            yield Input(value=ex.part_number if ex else "", placeholder="e.g. LM7805, LT8614", id="inp_reg_part")
+            yield Label("Converter Type")
+            yield Select(
+                [("DC/DC", "DC/DC"), ("AC/DC", "AC/DC")],
+                value=ex.conv_type if ex else "DC/DC",
+                id="sel_conv_type",
+            )
+            yield Label("Regulator Type")
+            yield Select(
+                [("Switching", "Switching"), ("Linear", "Linear")],
+                value=ex.reg_type if ex else "Switching",
+                id="sel_reg_type",
+            )
+            yield Label("Input Voltage (V)")
+            yield Input(value=str(ex.vin) if ex else "", placeholder="e.g. 12.0", id="inp_vin", type="number")
+            yield Label("Output Voltage (V)")
+            yield Input(value=str(ex.vout) if ex else "", placeholder="e.g. 5.0", id="inp_vout", type="number")
+            yield Label("Max Output Current (mA)")
+            yield Input(value=str(ex.iout_max_ma) if ex else "", placeholder="e.g. 2000", id="inp_iout_max", type="number")
+            yield Label("Efficiency %  —  Switching / AC-DC only  (blank = auto for Linear)")
+            yield Input(
+                value=str(ex.efficiency_pct) if ex and ex.efficiency_pct > 0 else "",
+                placeholder="e.g. 90",
+                id="inp_efficiency",
+                type="number",
+            )
+            yield Label("Thermal Method")
+            yield Select(
+                [
+                    ("None  —  skip thermal calc", "none"),
+                    ("θJA  —  Thermal Resistance (°C/W)", "theta_ja"),
+                    ("Derating Factor (mW/°C above 25 °C)", "derating"),
+                    ("Tj(max) + Pd(max) at 25 °C", "tj_pd"),
+                ],
+                value=ex.thermal_method if ex else "none",
+                id="sel_thermal_method",
+            )
+            yield Label("θJA (°C/W)  —  for 'Thermal Resistance' method")
+            yield Input(
+                value=str(ex.theta_ja) if ex and ex.theta_ja > 0 else "",
+                placeholder="e.g. 50",
+                id="inp_theta_ja",
+                type="number",
+            )
+            yield Label("Derating (mW/°C)  —  for 'Derating Factor' method")
+            yield Input(
+                value=str(ex.derating_mw_per_c) if ex and ex.derating_mw_per_c > 0 else "",
+                placeholder="e.g. 8.3",
+                id="inp_derating",
+                type="number",
+            )
+            yield Label("Tj(max) (°C)  —  for 'Tj(max) + Pd(max)' method")
+            yield Input(
+                value=str(ex.tj_max_c) if ex and ex.tj_max_c > 0 else "",
+                placeholder="e.g. 125",
+                id="inp_tj_max",
+                type="number",
+            )
+            yield Label("Pd(max) at 25 °C (mW)  —  for 'Tj(max) + Pd(max)' method")
+            yield Input(
+                value=str(ex.pd_max_mw) if ex and ex.pd_max_mw > 0 else "",
+                placeholder="e.g. 500",
+                id="inp_pd_max",
+                type="number",
+            )
+            yield Label("Ambient Temperature (\u00b0C)")
+            yield Input(value=str(ex.ambient_temp_c) if ex else "25", placeholder="e.g. 25", id="inp_ambient_temp", type="number")
+            yield Label("Quiescent Current (mA)")
+            yield Input(value=str(ex.quiescent_ma) if ex else "0", placeholder="e.g. 5", id="inp_quiescent", type="number")
+            with Horizontal(id="dialog_buttons"):
+                yield Button(btn_label, variant="primary", id="btn_add")
+                yield Button("Cancel", variant="default", id="btn_cancel")
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def _submit(self) -> None:
+        designator = self.query_one("#inp_reg_desig", Input).value.strip()
+        part_number = self.query_one("#inp_reg_part", Input).value.strip()
+        conv_type = self.query_one("#sel_conv_type", Select).value
+        reg_type = self.query_one("#sel_reg_type", Select).value
+        vin_str = self.query_one("#inp_vin", Input).value.strip()
+        vout_str = self.query_one("#inp_vout", Input).value.strip()
+        iout_str = self.query_one("#inp_iout_max", Input).value.strip()
+        eff_str = self.query_one("#inp_efficiency", Input).value.strip()
+        thermal_method = self.query_one("#sel_thermal_method", Select).value
+        if thermal_method is Select.BLANK:
+            thermal_method = "none"
+        theta_str = self.query_one("#inp_theta_ja", Input).value.strip()
+        derating_str = self.query_one("#inp_derating", Input).value.strip()
+        tj_max_str = self.query_one("#inp_tj_max", Input).value.strip()
+        pd_max_str = self.query_one("#inp_pd_max", Input).value.strip()
+        amb_str = self.query_one("#inp_ambient_temp", Input).value.strip()
+        quiesc_str = self.query_one("#inp_quiescent", Input).value.strip()
+
+        if not designator or not part_number:
+            self.app.notify("Designator and Part Number are required.", severity="error")
+            return
+        if conv_type is Select.BLANK or reg_type is Select.BLANK:
+            self.app.notify("Converter type and Regulator type are required.", severity="error")
+            return
+        try:
+            vin = float(vin_str)
+            vout = float(vout_str)
+            iout_max = float(iout_str)
+            efficiency = float(eff_str) if eff_str else 0.0
+            theta_ja = float(theta_str) if theta_str else 0.0
+            derating_mw_per_c = float(derating_str) if derating_str else 0.0
+            tj_max_c = float(tj_max_str) if tj_max_str else 0.0
+            pd_max_mw = float(pd_max_str) if pd_max_str else 0.0
+            ambient_temp = float(amb_str) if amb_str else 25.0
+            quiescent = float(quiesc_str) if quiesc_str else 0.0
+        except ValueError:
+            self.app.notify("All numeric fields must be valid numbers.", severity="error")
+            return
+
+        prev_assigned = self._existing.assigned_designators if self._existing else []
+        prev_children = self._existing.children if self._existing else []
+        self.dismiss(Regulator(
+            designator=designator,
+            part_number=part_number,
+            conv_type=str(conv_type),
+            reg_type=str(reg_type),
+            vin=vin,
+            vout=vout,
+            iout_max_ma=iout_max,
+            efficiency_pct=efficiency,
+            theta_ja=theta_ja,
+            ambient_temp_c=ambient_temp,
+            quiescent_ma=quiescent,
+            thermal_method=str(thermal_method),
+            derating_mw_per_c=derating_mw_per_c,
+            tj_max_c=tj_max_c,
+            pd_max_mw=pd_max_mw,
+            assigned_designators=list(prev_assigned),
+            children=list(prev_children),
+        ))
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "btn_cancel":
+            self.dismiss(None)
+        elif event.button.id == "btn_add":
+            self._submit()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self._submit()
+
+
 class PCBCurrentCalculatorApp(App):
 
     CSS_PATH = "app.tcss"
@@ -161,6 +449,8 @@ class PCBCurrentCalculatorApp(App):
         self._components: list[Component] = []
         self._row_map: list[tuple[int, int | None]] = []
         self._current_file: Path | None = None
+        self._regulators: list[Regulator] = []
+        self._selected_reg: Regulator | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -180,8 +470,25 @@ class PCBCurrentCalculatorApp(App):
                 yield Static("Components", id="components_title")
                 yield DataTable(id="components_table", cursor_type="row")
             with Vertical(id="summary_panel"):
-                yield Static("Supply Summary", id="summary_title")
-                yield DataTable(id="summary_table", cursor_type="none")
+                with TabbedContent(id="summary_tabs"):
+                    with TabPane("Supply Summary", id="tab_supply"):
+                        yield DataTable(id="summary_table", cursor_type="none")
+                    with TabPane("Regulator Tree", id="tab_regulator"):
+                        with Vertical(id="reg_outer"):
+                            with Horizontal(id="reg_toolbar"):
+                                yield Button("+ Root Regulator", id="btn_add_root_reg", variant="primary")
+                                yield Button("+ Child", id="btn_add_child_reg", variant="default")
+                                yield Button("Edit", id="btn_edit_reg", variant="warning")
+                                yield Button("Delete", id="btn_delete_reg", variant="error")
+                            with Horizontal(id="reg_split"):
+                                with Vertical(id="reg_tree_panel"):
+                                    yield Tree("Power Tree", id="reg_tree")
+                                with Vertical(id="reg_detail_panel"):
+                                    yield Static("No regulator selected", id="reg_detail_title")
+                                    yield DataTable(id="reg_detail_table", cursor_type="none")
+                                    yield Static("── Components for this rail ──", id="reg_comp_header")
+                                    yield DataTable(id="reg_comp_table", cursor_type="row")
+                                    yield Button("Toggle Assign / Unassign", id="btn_toggle_assign", variant="primary")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -191,12 +498,19 @@ class PCBCurrentCalculatorApp(App):
         st = self.query_one("#summary_table", DataTable)
         st.add_columns("Rail (V)", "Total (mA)", "Total (A)")
 
+        dt = self.query_one("#reg_detail_table", DataTable)
+        dt.add_columns("Property", "Value")
 
+        ct2 = self.query_one("#reg_comp_table", DataTable)
+        ct2.add_columns("", "Desig.", "Part Number", "Voltage (V)", "Current (mA)")
 
+        self.query_one("#reg_tree", Tree).root.expand()
     def _refresh_tables(self) -> None:
         ct = self.query_one("#components_table", DataTable)
         ct.clear()
         self._row_map = []
+
+        assigned = self._get_all_assigned_designators() if self._regulators else set()
 
         for comp_idx, comp in enumerate(self._components):
             has_subs = bool(comp.sub_elements)
@@ -206,7 +520,12 @@ class PCBCurrentCalculatorApp(App):
                 if has_subs
                 else Text(f"{total:.1f}")
             )
-            ct.add_row(comp.designator, comp.part_number, f"{comp.voltage:.2f}", current_cell)
+            unassigned = self._regulators and comp.designator not in assigned
+            desig_cell = Text(
+                f"\u26a0 {comp.designator}" if unassigned else comp.designator,
+                style="yellow" if unassigned else "",
+            )
+            ct.add_row(desig_cell, comp.part_number, f"{comp.voltage:.2f}", current_cell)
             self._row_map.append((comp_idx, None))
 
             for sub_idx, sub in enumerate(comp.sub_elements):
@@ -250,6 +569,16 @@ class PCBCurrentCalculatorApp(App):
             self.action_edit_row()
         elif event.button.id == "btn_delete":
             self.action_delete_row()
+        elif event.button.id == "btn_add_root_reg":
+            self._action_add_root_reg()
+        elif event.button.id == "btn_add_child_reg":
+            self._action_add_child_reg()
+        elif event.button.id == "btn_edit_reg":
+            self._action_edit_reg()
+        elif event.button.id == "btn_delete_reg":
+            self._action_delete_reg()
+        elif event.button.id == "btn_toggle_assign":
+            self._action_toggle_assign()
 
     def action_add_component(self) -> None:
         def handle_result(component: Component | None) -> None:
@@ -364,9 +693,12 @@ class PCBCurrentCalculatorApp(App):
 
     def action_new(self) -> None:
         self._components = []
+        self._regulators = []
+        self._selected_reg = None
         self._current_file = None
         self._row_map = []
         self._refresh_tables()
+        self._refresh_regulator_tree()
         self.sub_title = ""
         self.query_one("#save_status", Static).update("New file — unsaved")
         self.notify("New project started")
@@ -391,7 +723,10 @@ class PCBCurrentCalculatorApp(App):
             self._do_save()
 
     def _do_save(self) -> None:
-        data = [asdict(c) for c in self._components]
+        data = {
+            "components": [asdict(c) for c in self._components],
+            "regulators": [_regulator_to_dict(r) for r in self._regulators],
+        }
         self._current_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
         self.sub_title = self._current_file.name
         self.query_one("#save_status", Static).update(f"Saved \u2192 {self._current_file.name}")
@@ -399,7 +734,13 @@ class PCBCurrentCalculatorApp(App):
 
     def _load(self) -> None:
         try:
-            data = json.loads(self._current_file.read_text(encoding="utf-8"))
+            raw = json.loads(self._current_file.read_text(encoding="utf-8"))
+            # Support both old list format and new dict format
+            if isinstance(raw, list):
+                comp_data, reg_data = raw, []
+            else:
+                comp_data = raw.get("components", [])
+                reg_data = raw.get("regulators", [])
             self._components = [
                 Component(
                     designator=item["designator"],
@@ -408,9 +749,12 @@ class PCBCurrentCalculatorApp(App):
                     current_ma=item["current_ma"],
                     sub_elements=[SubElement(**s) for s in item.get("sub_elements", [])],
                 )
-                for item in data
+                for item in comp_data
             ]
+            self._regulators = [_regulator_from_dict(r) for r in reg_data]
+            self._selected_reg = None
             self._refresh_tables()
+            self._refresh_regulator_tree()
             self.sub_title = self._current_file.name
             self.query_one("#save_status", Static).update(f"Loaded \u2190 {self._current_file.name}")
             self.notify(f"Loaded {len(self._components)} component(s) from {self._current_file.name}")
@@ -420,3 +764,222 @@ class PCBCurrentCalculatorApp(App):
     def _mark_unsaved(self) -> None:
         file_hint = f"  [{self._current_file.name}]" if self._current_file else ""
         self.query_one("#save_status", Static).update(f"Unsaved changes{file_hint} \u2014 ctrl+s to save")
+
+    # ── Regulator Tree ────────────────────────────────────────────────
+
+    def on_tree_node_highlighted(self, event: Tree.NodeHighlighted) -> None:
+        node = event.node
+        if isinstance(node.data, Regulator):
+            self._selected_reg = node.data
+            self._update_reg_detail(node.data)
+
+    def _refresh_regulator_tree(self) -> None:
+        tree = self.query_one("#reg_tree", Tree)
+        tree.clear()
+        tree.root.expand()
+        for reg in self._regulators:
+            self._add_reg_node(tree.root, reg)
+        if self._selected_reg is not None:
+            self._update_reg_detail(self._selected_reg)
+        # Keep component warning badges in sync
+        self._refresh_tables()
+
+    def _add_reg_node(self, parent_node, reg: Regulator) -> None:
+        load = reg.load_current_ma(self._components)
+        util = reg.utilization_pct(self._components)
+        if util >= 90:
+            style = "bold red"
+        elif util >= 70:
+            style = "yellow"
+        else:
+            style = "green"
+        label = Text(
+            f"{reg.designator}  {reg.part_number}  │  "
+            f"{reg.vin:.1f}V\u2192{reg.vout:.1f}V  │  "
+            f"{load:.0f}/{reg.iout_max_ma:.0f} mA ({util:.0f}%)",
+            style=style,
+        )
+        node = parent_node.add(label, data=reg, expand=True)
+        for desig in reg.assigned_designators:
+            comp = next((c for c in self._components if c.designator == desig), None)
+            if comp:
+                node.add_leaf(Text(
+                    f"{comp.designator}  {comp.part_number}  {comp.total_current_ma:.1f} mA",
+                    style="dim",
+                ))
+        for child in reg.children:
+            self._add_reg_node(node, child)
+
+    def _update_reg_detail(self, reg: Regulator) -> None:
+        self.query_one("#reg_detail_title", Static).update(
+            f"{reg.designator}  \u2014  {reg.part_number}"
+        )
+        dt = self.query_one("#reg_detail_table", DataTable)
+        dt.clear()
+        load = reg.load_current_ma(self._components)
+        util = reg.utilization_pct(self._components)
+        pdiss = reg.power_dissipation_mw(self._components)
+        tj = reg.junction_temp_c(self._components)
+        eff = reg.effective_efficiency_pct()
+        headroom = reg.iout_max_ma - load
+        iin = reg.input_current_ma(self._components)
+        dt.add_row("Type", f"{reg.conv_type} / {reg.reg_type}")
+        dt.add_row("Vin \u2192 Vout", f"{reg.vin:.2f} V \u2192 {reg.vout:.2f} V")
+        dt.add_row("Max Output", f"{reg.iout_max_ma:.1f} mA")
+        dt.add_row("Load Current", f"{load:.1f} mA  ({util:.1f}%)")
+        dt.add_row("Headroom", f"{headroom:.1f} mA")
+        dt.add_row("Input Current", f"{iin:.1f} mA")
+        dt.add_row(
+            "Efficiency",
+            f"{eff:.1f} %{'  (auto)' if reg.reg_type == 'Linear' and reg.efficiency_pct == 0 else ''}",
+        )
+        dt.add_row("Power Diss.", f"{pdiss:.1f} mW")
+        theta = reg._effective_theta_ja()
+        method_labels = {
+            "theta_ja": "θJA",
+            "derating": f"Derating ({reg.derating_mw_per_c:.1f} mW/°C)",
+            "tj_pd": f"Tj/Pd ({reg.tj_max_c:.0f} °C / {reg.pd_max_mw:.0f} mW)",
+            "none": "None",
+        }
+        method_label = method_labels.get(reg.thermal_method, reg.thermal_method)
+        if theta > 0:
+            dt.add_row("Thermal (θJA)", f"{theta:.1f} °C/W  [{method_label}]")
+        else:
+            dt.add_row("Thermal (θJA)", f"N/A  [{method_label}]")
+        if tj is not None:
+            dt.add_row("Junction Temp", f"{tj:.1f} \u00b0C")
+        else:
+            dt.add_row("Junction Temp", "N/A (no thermal data)")
+        dt.add_row("Quiescent", f"{reg.quiescent_ma:.1f} mA")
+        self._update_reg_comp_table(reg)
+
+    def _clear_reg_detail(self) -> None:
+        self.query_one("#reg_detail_title", Static).update("No regulator selected")
+        self.query_one("#reg_detail_table", DataTable).clear()
+        self.query_one("#reg_comp_table", DataTable).clear()
+
+    def _update_reg_comp_table(self, reg: Regulator) -> None:
+        ct = self.query_one("#reg_comp_table", DataTable)
+        ct.clear()
+        all_assigned = self._get_all_assigned_designators()
+        matching = [c for c in self._components if abs(c.voltage - reg.vout) < 0.05]
+        for comp in matching:
+            is_here = comp.designator in reg.assigned_designators
+            is_elsewhere = comp.designator in all_assigned and not is_here
+            if is_elsewhere:
+                marker = Text("!", style="red")
+            elif is_here:
+                marker = Text("\u2713", style="bold green")
+            else:
+                marker = Text("\u25cb", style="dim")
+            ct.add_row(
+                marker,
+                comp.designator,
+                comp.part_number,
+                f"{comp.voltage:.2f}",
+                f"{comp.total_current_ma:.1f}",
+            )
+
+    def _get_all_assigned_designators(self, regs: list[Regulator] | None = None) -> set[str]:
+        if regs is None:
+            regs = self._regulators
+        result: set[str] = set()
+        for reg in regs:
+            result.update(reg.assigned_designators)
+            result.update(self._get_all_assigned_designators(reg.children))
+        return result
+
+    def _action_add_root_reg(self) -> None:
+        def handle(reg: Regulator | None) -> None:
+            if reg is not None:
+                self._regulators.append(reg)
+                self._refresh_regulator_tree()
+                self._mark_unsaved()
+        self.push_screen(AddRegulatorScreen(), handle)
+
+    def _action_add_child_reg(self) -> None:
+        if self._selected_reg is None:
+            self.notify("Select a regulator first.", severity="warning")
+            return
+        parent = self._selected_reg
+        def handle(reg: Regulator | None) -> None:
+            if reg is not None:
+                parent.children.append(reg)
+                self._refresh_regulator_tree()
+                self._mark_unsaved()
+        self.push_screen(AddRegulatorScreen(), handle)
+
+    def _action_edit_reg(self) -> None:
+        if self._selected_reg is None:
+            self.notify("Select a regulator first.", severity="warning")
+            return
+        reg = self._selected_reg
+        def handle(updated: Regulator | None) -> None:
+            if updated is not None:
+                if self._replace_regulator(self._regulators, reg, updated):
+                    self._selected_reg = updated
+                    self._refresh_regulator_tree()
+                    self._update_reg_detail(updated)
+                    self._mark_unsaved()
+        self.push_screen(AddRegulatorScreen(existing=reg), handle)
+
+    def _action_delete_reg(self) -> None:
+        if self._selected_reg is None:
+            self.notify("Select a regulator first.", severity="warning")
+            return
+        reg = self._selected_reg
+        if self._remove_regulator(self._regulators, reg):
+            self._selected_reg = None
+            self._refresh_regulator_tree()
+            self._clear_reg_detail()
+            self._mark_unsaved()
+            self.notify(f"Removed {reg.designator}")
+
+    def _action_toggle_assign(self) -> None:
+        if self._selected_reg is None:
+            return
+        reg = self._selected_reg
+        ct = self.query_one("#reg_comp_table", DataTable)
+        if ct.row_count == 0:
+            return
+        idx = ct.cursor_row
+        if idx < 0:
+            return
+        matching = [c for c in self._components if abs(c.voltage - reg.vout) < 0.05]
+        if idx >= len(matching):
+            return
+        comp = matching[idx]
+        if comp.designator in reg.assigned_designators:
+            reg.assigned_designators.remove(comp.designator)
+            self.notify(f"Unassigned {comp.designator} from {reg.designator}")
+        else:
+            all_assigned = self._get_all_assigned_designators()
+            if comp.designator in all_assigned:
+                self.notify(
+                    f"{comp.designator} is already assigned to another regulator.",
+                    severity="warning",
+                )
+                return
+            reg.assigned_designators.append(comp.designator)
+            self.notify(f"Assigned {comp.designator} to {reg.designator}")
+        self._refresh_regulator_tree()
+        self._update_reg_detail(reg)
+        self._mark_unsaved()
+
+    def _replace_regulator(self, lst: list[Regulator], target: Regulator, replacement: Regulator) -> bool:
+        for i, r in enumerate(lst):
+            if r is target:
+                lst[i] = replacement
+                return True
+            if self._replace_regulator(r.children, target, replacement):
+                return True
+        return False
+
+    def _remove_regulator(self, lst: list[Regulator], target: Regulator) -> bool:
+        for i, r in enumerate(lst):
+            if r is target:
+                del lst[i]
+                return True
+            if self._remove_regulator(r.children, target):
+                return True
+        return False

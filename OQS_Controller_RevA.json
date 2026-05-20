@@ -1,0 +1,56 @@
+[
+  {
+    "designator": "U1",
+    "part_number": "STM32G070KBT6",
+    "voltage": 3.3,
+    "current_ma": 100.0,
+    "sub_elements": [
+      {
+        "label": "Oscillator",
+        "current_ma": 0.68
+      }
+    ]
+  },
+  {
+    "designator": "U6",
+    "part_number": "STCS05ADR",
+    "voltage": 5.0,
+    "current_ma": 45.5,
+    "sub_elements": []
+  },
+  {
+    "designator": "U7",
+    "part_number": "STCS05ADR",
+    "voltage": 5.0,
+    "current_ma": 83.33,
+    "sub_elements": []
+  },
+  {
+    "designator": "U2",
+    "part_number": "PAM2808BLBR",
+    "voltage": 5.0,
+    "current_ma": 714.0,
+    "sub_elements": []
+  },
+  {
+    "designator": "U3",
+    "part_number": "PAM2808BLBR",
+    "voltage": 5.0,
+    "current_ma": 1470.0,
+    "sub_elements": []
+  },
+  {
+    "designator": "U8",
+    "part_number": "LOG200RGTT",
+    "voltage": 5.0,
+    "current_ma": 13.0,
+    "sub_elements": []
+  },
+  {
+    "designator": "U8",
+    "part_number": "LOG200RGTT",
+    "voltage": -5.0,
+    "current_ma": 13.0,
+    "sub_elements": []
+  }
+]
