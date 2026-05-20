@@ -1,56 +1,141 @@
-[
-  {
-    "designator": "U1",
-    "part_number": "STM32G070KBT6",
-    "voltage": 3.3,
-    "current_ma": 100.0,
-    "sub_elements": [
-      {
-        "label": "Oscillator",
-        "current_ma": 0.68
-      }
-    ]
-  },
-  {
-    "designator": "U6",
-    "part_number": "STCS05ADR",
-    "voltage": 5.0,
-    "current_ma": 45.5,
-    "sub_elements": []
-  },
-  {
-    "designator": "U7",
-    "part_number": "STCS05ADR",
-    "voltage": 5.0,
-    "current_ma": 83.33,
-    "sub_elements": []
-  },
-  {
-    "designator": "U2",
-    "part_number": "PAM2808BLBR",
-    "voltage": 5.0,
-    "current_ma": 714.0,
-    "sub_elements": []
-  },
-  {
-    "designator": "U3",
-    "part_number": "PAM2808BLBR",
-    "voltage": 5.0,
-    "current_ma": 1470.0,
-    "sub_elements": []
-  },
-  {
-    "designator": "U8",
-    "part_number": "LOG200RGTT",
-    "voltage": 5.0,
-    "current_ma": 13.0,
-    "sub_elements": []
-  },
-  {
-    "designator": "U8",
-    "part_number": "LOG200RGTT",
-    "voltage": -5.0,
-    "current_ma": 13.0,
-    "sub_elements": []
-  }
-]
+{
+  "components": [
+    {
+      "designator": "U1",
+      "part_number": "STM32G070KBT6",
+      "voltage": 3.3,
+      "current_ma": 100.0,
+      "sub_elements": [
+        {
+          "label": "Oscillator",
+          "current_ma": 0.68
+        }
+      ]
+    },
+    {
+      "designator": "U9",
+      "part_number": "STCS05ADR",
+      "voltage": 5.0,
+      "current_ma": 45.5,
+      "sub_elements": []
+    },
+    {
+      "designator": "U10",
+      "part_number": "STCS05ADR",
+      "voltage": 5.0,
+      "current_ma": 83.33,
+      "sub_elements": []
+    },
+    {
+      "designator": "U7",
+      "part_number": "PAM2808BLBR",
+      "voltage": 5.0,
+      "current_ma": 714.0,
+      "sub_elements": []
+    },
+    {
+      "designator": "U8",
+      "part_number": "PAM2808BLBR",
+      "voltage": 5.0,
+      "current_ma": 1470.0,
+      "sub_elements": []
+    },
+    {
+      "designator": "U11",
+      "part_number": "LOG200RGTT",
+      "voltage": 5.0,
+      "current_ma": 13.0,
+      "sub_elements": []
+    },
+    {
+      "designator": "U11",
+      "part_number": "LOG200RGTT",
+      "voltage": -5.0,
+      "current_ma": 13.0,
+      "sub_elements": []
+    },
+    {
+      "designator": "U2",
+      "part_number": "MAX14946EWE+T",
+      "voltage": 5.0,
+      "current_ma": 12.5,
+      "sub_elements": []
+    },
+    {
+      "designator": "U3",
+      "part_number": "2N7002-TP",
+      "voltage": 3.3,
+      "current_ma": 12.2,
+      "sub_elements": []
+    },
+    {
+      "designator": "U4",
+      "part_number": "2N7002-TP",
+      "voltage": 3.3,
+      "current_ma": 12.2,
+      "sub_elements": []
+    },
+    {
+      "designator": "U5",
+      "part_number": "2N7002-TP",
+      "voltage": 3.3,
+      "current_ma": 12.2,
+      "sub_elements": []
+    },
+    {
+      "designator": "U6",
+      "part_number": "2N7002-TP",
+      "voltage": 3.3,
+      "current_ma": 12.2,
+      "sub_elements": []
+    }
+  ],
+  "regulators": [
+    {
+      "designator": "PS1",
+      "part_number": "MPM-15-12",
+      "conv_type": "AC/DC",
+      "reg_type": "Switching",
+      "vin": 120.0,
+      "vout": 12.0,
+      "iout_max_ma": 1250.0,
+      "efficiency_pct": 86.5,
+      "thermal_method": "none",
+      "theta_ja": 0.0,
+      "derating_mw_per_c": 0.0,
+      "tj_max_c": 0.0,
+      "pd_max_mw": 0.0,
+      "ambient_temp_c": 25.0,
+      "quiescent_ma": 600.0,
+      "assigned_designators": [],
+      "children": [
+        {
+          "designator": "PS2",
+          "part_number": "AP62250WU-7",
+          "conv_type": "DC/DC",
+          "reg_type": "Switching",
+          "vin": 12.0,
+          "vout": 5.0,
+          "iout_max_ma": 2500.0,
+          "efficiency_pct": 90.0,
+          "thermal_method": "theta_ja",
+          "theta_ja": 110.0,
+          "derating_mw_per_c": 0.0,
+          "tj_max_c": 0.0,
+          "pd_max_mw": 0.0,
+          "ambient_temp_c": 25.0,
+          "quiescent_ma": 0.155,
+          "assigned_designators": [
+            "U10",
+            "U9",
+            "U7",
+            "U8",
+            "U11",
+            "U2"
+          ],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

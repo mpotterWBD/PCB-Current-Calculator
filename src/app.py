@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import sys
+import time
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -60,26 +63,33 @@ class Regulator:
         return self.efficiency_pct if self.efficiency_pct > 0 else 85.0
 
     def load_current_ma(self, comps: list[Component]) -> float:
-        """Total current drawn from this regulator's output rail."""
+        """Total current drawn from this regulator's output rail (excludes quiescent)."""
         direct = sum(c.total_current_ma for c in comps if c.designator in self.assigned_designators)
         child_input = sum(r.input_current_ma(comps) for r in self.children)
-        return direct + child_input + self.quiescent_ma
+        return direct + child_input
 
     def input_current_ma(self, comps: list[Component]) -> float:
-        """Current consumed from the upstream supply."""
+        """Current consumed from the upstream supply (includes quiescent drawn from input)."""
         load = self.load_current_ma(comps)
         if self.reg_type == "Linear":
-            return load
+            # For linear regs: Iin = Iout + Iq (quiescent flows input→GND, not through output)
+            return load + self.quiescent_ma
         eff = self.effective_efficiency_pct() / 100
-        return (self.vout * load) / (self.vin * eff) if (self.vin > 0 and eff > 0) else load
+        switching_input = (self.vout * load) / (self.vin * eff) if (self.vin > 0 and eff > 0) else load
+        # Quiescent is drawn directly from Vin, outside the conversion path
+        return switching_input + self.quiescent_ma
 
     def power_dissipation_mw(self, comps: list[Component]) -> float:
         load = self.load_current_ma(comps)
         if self.reg_type == "Linear":
-            return max(0.0, (self.vin - self.vout) * load)
+            # Pd = (Vin - Vout) × Iout + Vin × Iq  (quiescent dissipated across full Vin drop)
+            return max(0.0, (self.vin - self.vout) * load + self.vin * self.quiescent_ma)
         eff = self.effective_efficiency_pct() / 100
         pout = self.vout * load
-        return pout * (1.0 - eff) / eff if eff > 0 else 0.0
+        conversion_loss = pout * (1.0 - eff) / eff if eff > 0 else 0.0
+        # Quiescent current is drawn from Vin and dissipated as heat in the controller
+        quiescent_loss = self.vin * self.quiescent_ma
+        return conversion_loss + quiescent_loss
 
     def _effective_theta_ja(self) -> float:
         """Return effective θJA (°C/W) based on the chosen thermal method. 0 = unknown."""
@@ -428,6 +438,33 @@ class AddRegulatorScreen(ModalScreen):
         self._submit()
 
 
+class PowerTree(Tree):
+    """Tree where the expand/collapse triangle requires a double-click to toggle."""
+
+    _last_toggle: tuple[int, float] = (0, 0.0)
+    _DOUBLE_CLICK_S: float = 0.4
+
+    async def _on_click(self, event) -> None:
+        async with self.lock:
+            meta = event.style.meta
+            if "line" in meta:
+                cursor_line = meta["line"]
+                if meta.get("toggle", False):
+                    node = self.get_node_at_line(cursor_line)
+                    if node is not None:
+                        now = time.monotonic()
+                        node_id = id(node)
+                        prev_id, prev_time = self._last_toggle
+                        self._last_toggle = (node_id, now)
+                        if node_id == prev_id and (now - prev_time) < self._DOUBLE_CLICK_S:
+                            self._toggle_node(node)
+                        # single click on triangle: select only, no collapse
+                        self.cursor_line = cursor_line
+                else:
+                    self.cursor_line = cursor_line
+                    await self.run_action("select_cursor")
+
+
 class PCBCurrentCalculatorApp(App):
 
     CSS_PATH = "app.tcss"
@@ -482,7 +519,7 @@ class PCBCurrentCalculatorApp(App):
                                 yield Button("Delete", id="btn_delete_reg", variant="error")
                             with Horizontal(id="reg_split"):
                                 with Vertical(id="reg_tree_panel"):
-                                    yield Tree("Power Tree", id="reg_tree")
+                                    yield PowerTree("Power Tree", id="reg_tree")
                                 with Vertical(id="reg_detail_panel"):
                                     yield Static("No regulator selected", id="reg_detail_title")
                                     yield DataTable(id="reg_detail_table", cursor_type="none")
@@ -504,7 +541,7 @@ class PCBCurrentCalculatorApp(App):
         ct2 = self.query_one("#reg_comp_table", DataTable)
         ct2.add_columns("", "Desig.", "Part Number", "Voltage (V)", "Current (mA)")
 
-        self.query_one("#reg_tree", Tree).root.expand()
+        self.query_one("#reg_tree", PowerTree).root.expand()
     def _refresh_tables(self) -> None:
         ct = self.query_one("#components_table", DataTable)
         ct.clear()
@@ -667,28 +704,26 @@ class PCBCurrentCalculatorApp(App):
             self.notify(f"Removed '{removed_sub.label}' from {comp.designator}")
 
     async def _pick_file(self, mode: str, title: str, initialfile: str = "components.json") -> str | None:
-        import asyncio
-        import tkinter as tk
-        from tkinter import filedialog
-
-        def _show() -> str:
-            root = tk.Tk()
-            root.withdraw()
-            root.wm_attributes("-topmost", True)
-            filetypes = [("JSON files", "*.json"), ("All files", "*.*")]
-            if mode == "open":
-                path = filedialog.askopenfilename(title=title, filetypes=filetypes)
-            else:
-                path = filedialog.asksaveasfilename(
-                    title=title,
-                    defaultextension=".json",
-                    filetypes=filetypes,
-                    initialfile=initialfile,
-                )
-            root.destroy()
-            return path
-
-        path = await asyncio.to_thread(_show)
+        # Run the Tkinter dialog in a subprocess so it is fully independent of
+        # the console process — avoids the freeze where the dialog appears
+        # hidden behind the terminal on Windows.
+        fn = "askopenfilename" if mode == "open" else "asksaveasfilename"
+        script = (
+            "import tkinter as tk; from tkinter import filedialog; "
+            "root = tk.Tk(); root.withdraw(); root.wm_attributes('-topmost', True); "
+            f"path = filedialog.{fn}("
+            f"title={title!r}, "
+            "filetypes=[('JSON files', '*.json'), ('All files', '*.*')], "
+            f"defaultextension='.json', initialfile={initialfile!r}"
+            "); print(path or '', end=''); root.destroy()"
+        )
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", script,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await proc.communicate()
+        path = stdout.decode().strip()
         return path or None
 
     def action_new(self) -> None:
@@ -774,7 +809,7 @@ class PCBCurrentCalculatorApp(App):
             self._update_reg_detail(node.data)
 
     def _refresh_regulator_tree(self) -> None:
-        tree = self.query_one("#reg_tree", Tree)
+        tree = self.query_one("#reg_tree", PowerTree)
         tree.clear()
         tree.root.expand()
         for reg in self._regulators:
@@ -787,7 +822,7 @@ class PCBCurrentCalculatorApp(App):
     def _add_reg_node(self, parent_node, reg: Regulator) -> None:
         load = reg.load_current_ma(self._components)
         util = reg.utilization_pct(self._components)
-        if util >= 90:
+        if util >= 100:
             style = "bold red"
         elif util >= 70:
             style = "yellow"

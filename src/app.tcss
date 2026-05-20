@@ -36,7 +36,7 @@ Button.-style-default:focus {
 
 /* ── Components panel ────────────────────────────────────── */
 #components_panel {
-    width: 2fr;
+    width: 1fr;
     height: 1fr;
     border: round $primary;
     padding: 1;
@@ -55,7 +55,7 @@ Button.-style-default:focus {
 
 /* ── Summary panel ───────────────────────────────────────── */
 #summary_panel {
-    width: 1fr;
+    width: 2fr;
     height: 1fr;
     border: round $success;
 }
