@@ -35,9 +35,6 @@ Tree > .tree--highlight-line {
 Tree > .tree--guides-hover {
     color: $text-muted;
 }
-Tree > .tree--label {
-    color: $text;
-}
 
 #toolbar {
     height: auto;

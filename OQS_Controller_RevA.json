@@ -88,11 +88,25 @@
       "voltage": 3.3,
       "current_ma": 12.2,
       "sub_elements": []
+    },
+    {
+      "designator": "D13",
+      "part_number": "SM0805GCL",
+      "voltage": 5.0,
+      "current_ma": 30.0,
+      "sub_elements": []
+    },
+    {
+      "designator": "D14",
+      "part_number": "SM0805GCL",
+      "voltage": 12.0,
+      "current_ma": 33.0,
+      "sub_elements": []
     }
   ],
   "regulators": [
     {
-      "designator": "PS1",
+      "designator": "U13",
       "part_number": "MPM-15-12",
       "conv_type": "AC/DC",
       "reg_type": "Switching",
@@ -107,10 +121,13 @@
       "pd_max_mw": 0.0,
       "ambient_temp_c": 25.0,
       "quiescent_ma": 600.0,
-      "assigned_designators": [],
+      "imin_ma": 0.0,
+      "assigned_designators": [
+        "D14"
+      ],
       "children": [
         {
-          "designator": "PS2",
+          "designator": "U12",
           "part_number": "AP62250WU-7",
           "conv_type": "DC/DC",
           "reg_type": "Switching",
@@ -125,12 +142,36 @@
           "pd_max_mw": 0.0,
           "ambient_temp_c": 25.0,
           "quiescent_ma": 0.155,
+          "imin_ma": 0.0,
           "assigned_designators": [
             "U10",
             "U9",
             "U7",
             "U8",
             "U2",
+            "U11",
+            "D13"
+          ],
+          "children": []
+        },
+        {
+          "designator": "PS3",
+          "part_number": "MAX764ESA+T",
+          "conv_type": "DC/DC",
+          "reg_type": "Switching",
+          "vin": 12.0,
+          "vout": -5.0,
+          "iout_max_ma": 260.0,
+          "efficiency_pct": 80.0,
+          "thermal_method": "none",
+          "theta_ja": 0.0,
+          "derating_mw_per_c": 0.0,
+          "tj_max_c": 0.0,
+          "pd_max_mw": 0.0,
+          "ambient_temp_c": 25.0,
+          "quiescent_ma": 0.12,
+          "imin_ma": 150.0,
+          "assigned_designators": [
             "U11"
           ],
           "children": []

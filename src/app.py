@@ -52,12 +52,14 @@ class Regulator:
     derating_mw_per_c: float = 0.0   # mW/°C above 25 °C  → θJA = 1000 / derating
     tj_max_c: float = 0.0            # max junction temp (°C) for tj_pd method
     pd_max_mw: float = 0.0           # max power diss at 25 °C (mW) for tj_pd method
+    imin_ma: float = 0.0              # minimum required load current (0 = no minimum)
     assigned_designators: list[str] = field(default_factory=list)
     children: list[Regulator] = field(default_factory=list)
 
     def effective_efficiency_pct(self) -> float:
         if self.reg_type == "Linear":
-            return (self.vout / self.vin * 100) if self.vin > 0 else 100.0
+            # Use magnitudes — works for negative supplies (e.g. -12 V → -5 V)
+            return (abs(self.vout) / abs(self.vin) * 100) if self.vin != 0 else 100.0
         return self.efficiency_pct if self.efficiency_pct > 0 else 85.0
 
     def load_current_ma(self, comps: list[Component]) -> float:
@@ -73,20 +75,23 @@ class Regulator:
             # For linear regs: Iin = Iout + Iq (quiescent flows input→GND, not through output)
             return load + self.quiescent_ma
         eff = self.effective_efficiency_pct() / 100
-        switching_input = (self.vout * load) / (self.vin * eff) if (self.vin > 0 and eff > 0) else load
+        # Use magnitudes: Pin = |Vout|·Iout / eff,  Iin = Pin / |Vin|
+        # Handles inverting converters (e.g. +12 V → −5 V) without sign errors
+        switching_input = (abs(self.vout) * load) / (abs(self.vin) * eff) if (self.vin != 0 and eff > 0) else load
         # Quiescent is drawn directly from Vin, outside the conversion path
         return switching_input + self.quiescent_ma
 
     def power_dissipation_mw(self, comps: list[Component]) -> float:
         load = self.load_current_ma(comps)
         if self.reg_type == "Linear":
-            # Pd = (Vin - Vout) × Iout + Vin × Iq  (quiescent dissipated across full Vin drop)
-            return max(0.0, (self.vin - self.vout) * load + self.vin * self.quiescent_ma)
+            # Pd = |Vin − Vout| × Iout + |Vin| × Iq
+            # Using magnitudes prevents sign inversion on negative supplies (e.g. −12 V → −5 V)
+            return abs(self.vin - self.vout) * load + abs(self.vin) * self.quiescent_ma
         eff = self.effective_efficiency_pct() / 100
-        pout = self.vout * load
+        pout = abs(self.vout) * load
         conversion_loss = pout * (1.0 - eff) / eff if eff > 0 else 0.0
-        # Quiescent current is drawn from Vin and dissipated as heat in the controller
-        quiescent_loss = self.vin * self.quiescent_ma
+        # Quiescent current is drawn from |Vin| and dissipated as heat in the controller
+        quiescent_loss = abs(self.vin) * self.quiescent_ma
         return conversion_loss + quiescent_loss
 
     def _effective_theta_ja(self) -> float:
@@ -133,6 +138,7 @@ def _regulator_to_dict(r: Regulator) -> dict:
         "pd_max_mw": r.pd_max_mw,
         "ambient_temp_c": r.ambient_temp_c,
         "quiescent_ma": r.quiescent_ma,
+        "imin_ma": r.imin_ma,
         "assigned_designators": r.assigned_designators,
         "children": [_regulator_to_dict(c) for c in r.children],
     }
@@ -155,6 +161,7 @@ def _regulator_from_dict(d: dict) -> Regulator:
         theta_ja=theta_ja,
         ambient_temp_c=d.get("ambient_temp_c", 25.0),
         quiescent_ma=d.get("quiescent_ma", 0.0),
+        imin_ma=d.get("imin_ma", 0.0),
         thermal_method=d.get("thermal_method", default_method),
         derating_mw_per_c=d.get("derating_mw_per_c", 0.0),
         tj_max_c=d.get("tj_max_c", 0.0),
@@ -307,6 +314,13 @@ class AddRegulatorScreen(ModalScreen):
             yield Input(value=str(ex.vout) if ex else "", placeholder="e.g. 5.0", id="inp_vout", type="number")
             yield Label("Max Output Current (mA)")
             yield Input(value=str(ex.iout_max_ma) if ex else "", placeholder="e.g. 2000", id="inp_iout_max", type="number")
+            yield Label("Min Output Current (mA)  —  optional, flags underload in red")
+            yield Input(
+                value=str(ex.imin_ma) if ex and ex.imin_ma > 0 else "",
+                placeholder="e.g. 100  (blank = no minimum)",
+                id="inp_imin",
+                type="number",
+            )
             yield Label("Efficiency %  —  Switching / AC-DC only  (blank = auto for Linear)")
             yield Input(
                 value=str(ex.efficiency_pct) if ex and ex.efficiency_pct > 0 else "",
@@ -393,6 +407,7 @@ class AddRegulatorScreen(ModalScreen):
             vin = float(vin_str)
             vout = float(vout_str)
             iout_max = float(iout_str)
+            imin = float(self.query_one("#inp_imin", Input).value.strip() or "0")
             efficiency = float(eff_str) if eff_str else 0.0
             theta_ja = float(theta_str) if theta_str else 0.0
             derating_mw_per_c = float(derating_str) if derating_str else 0.0
@@ -414,6 +429,7 @@ class AddRegulatorScreen(ModalScreen):
             vin=vin,
             vout=vout,
             iout_max_ma=iout_max,
+            imin_ma=imin,
             efficiency_pct=efficiency,
             theta_ja=theta_ja,
             ambient_temp_c=ambient_temp,
@@ -610,7 +626,7 @@ class PCBCurrentCalculatorApp(App):
         ct.clear()
         self._row_map = []
 
-        assigned = self._get_all_assigned_designators() if self._regulators else set()
+        volt_map = self._get_voltage_assignment_map() if self._regulators else {}
 
         for comp_idx, comp in enumerate(self._components):
             has_subs = bool(comp.sub_elements)
@@ -620,7 +636,9 @@ class PCBCurrentCalculatorApp(App):
                 if has_subs
                 else Text(f"{total:.1f}")
             )
-            unassigned = self._regulators and comp.designator not in assigned
+            unassigned = self._regulators and not any(
+                abs(v - comp.voltage) < 0.05 for v in volt_map.get(comp.designator, set())
+            )
             desig_cell = Text(
                 f"\u26a0 {comp.designator}" if unassigned else comp.designator,
                 style="yellow" if unassigned else "",
@@ -865,16 +883,18 @@ class PCBCurrentCalculatorApp(App):
     def _add_reg_node(self, parent_node, reg: Regulator) -> None:
         load = reg.load_current_ma(self._components)
         util = reg.utilization_pct(self._components)
-        if util >= 100:
+        underloaded = reg.imin_ma > 0 and load < reg.imin_ma
+        if util >= 100 or underloaded:
             style = "bold red"
         elif util >= 70:
-            style = "yellow"
+            style = "orange1"
         else:
             style = "green"
+        underload_tag = f"  \u26a0 UNDERLOAD ({load:.0f}<{reg.imin_ma:.0f} mA)" if underloaded else ""
         label = Text(
             f"{reg.designator}  {reg.part_number}  │  "
             f"{reg.vin:.1f}V\u2192{reg.vout:.1f}V  │  "
-            f"{load:.0f}/{reg.iout_max_ma:.0f} mA ({util:.0f}%)",
+            f"{load:.0f}/{reg.iout_max_ma:.0f} mA ({util:.0f}%){underload_tag}",
             style=style,
         )
         node = parent_node.add(label, data=reg, expand=True)
@@ -904,6 +924,13 @@ class PCBCurrentCalculatorApp(App):
         dt.add_row("Type", f"{reg.conv_type} / {reg.reg_type}")
         dt.add_row("Vin \u2192 Vout", f"{reg.vin:.2f} V \u2192 {reg.vout:.2f} V")
         dt.add_row("Max Output", f"{reg.iout_max_ma:.1f} mA")
+        if reg.imin_ma > 0:
+            below = load < reg.imin_ma
+            min_text = Text(
+                f"{reg.imin_ma:.1f} mA{'  \u26a0 BELOW MINIMUM' if below else ''}",
+                style="bold red" if below else "",
+            )
+            dt.add_row("Min Output", min_text)
         dt.add_row("Load Current", f"{load:.1f} mA  ({util:.1f}%)")
         dt.add_row("Headroom", f"{headroom:.1f} mA")
         dt.add_row("Input Current", f"{iin:.1f} mA")
@@ -939,11 +966,16 @@ class PCBCurrentCalculatorApp(App):
     def _update_reg_comp_table(self, reg: Regulator) -> None:
         ct = self.query_one("#reg_comp_table", DataTable)
         ct.clear()
-        all_assigned = self._get_all_assigned_designators()
+        desig_reg_map = self._get_designator_reg_list()
         matching = [c for c in self._components if abs(c.voltage - reg.vout) < 0.05]
         for comp in matching:
             is_here = comp.designator in reg.assigned_designators
-            is_elsewhere = comp.designator in all_assigned and not is_here
+            # Conflict only if another regulator at the SAME voltage already claims this designator
+            other_same_volt = [
+                r for r in desig_reg_map.get(comp.designator, [])
+                if r is not reg and abs(r.vout - reg.vout) < 0.05
+            ]
+            is_elsewhere = not is_here and bool(other_same_volt)
             if is_elsewhere:
                 marker = Text("!", style="red")
             elif is_here:
@@ -1026,13 +1058,73 @@ class PCBCurrentCalculatorApp(App):
         if comp.designator in reg.assigned_designators:
             reg.assigned_designators.remove(comp.designator)
         else:
-            all_assigned = self._get_all_assigned_designators()
-            if comp.designator in all_assigned:
+            desig_reg_map = self._get_designator_reg_list()
+            other_regs = [r for r in desig_reg_map.get(comp.designator, []) if r is not reg]
+            # Block if another regulator on the SAME voltage rail already claims this designator
+            same_volt_owners = [r for r in other_regs if abs(r.vout - reg.vout) < 0.05]
+            if same_volt_owners:
+                owner = same_volt_owners[0]
+                self.notify(
+                    f"{comp.designator} is already assigned to {owner.designator} ({owner.vout:.2f} V).\n"
+                    "Unassign it there first before reassigning.",
+                    severity="error",
+                    title="Assignment Conflict",
+                )
                 return
+            # Allow dual-supply only when two component entries exist with the same designator
+            # at different voltages (e.g. U1 at +5 V and U1 at -5 V)
+            if other_regs:
+                same_desig_comps = [c for c in self._components if c.designator == comp.designator]
+                dual_valid = len(same_desig_comps) >= 2 and any(
+                    abs(c.voltage - comp.voltage) > 0.05 for c in same_desig_comps
+                )
+                if not dual_valid:
+                    owner = other_regs[0]
+                    self.notify(
+                        f"{comp.designator} is assigned to {owner.designator} ({owner.vout:.2f} V). "
+                        f"To use a dual supply, add a second '{comp.designator}' component entry "
+                        f"at {reg.vout:.2f} V in the Components list.",
+                        severity="error",
+                        title="Dual-Supply Not Configured",
+                    )
+                    return
             reg.assigned_designators.append(comp.designator)
         self._refresh_regulator_tree()
         self._update_reg_detail(reg)
         self._mark_unsaved()
+
+    def _get_voltage_assignment_map(self, regs: list[Regulator] | None = None) -> dict[str, set[float]]:
+        """Maps designator → set of regulator vout values it is currently assigned to."""
+        if regs is None:
+            regs = self._regulators
+        result: dict[str, set[float]] = defaultdict(set)
+        for reg in regs:
+            for desig in reg.assigned_designators:
+                result[desig].add(reg.vout)
+            for desig, vouts in self._get_voltage_assignment_map(reg.children).items():
+                result[desig].update(vouts)
+        return dict(result)
+
+    def _get_designator_reg_list(self, regs: list[Regulator] | None = None) -> dict[str, list[Regulator]]:
+        """Maps designator → list of Regulator objects that have it assigned."""
+        if regs is None:
+            regs = self._regulators
+        result: dict[str, list[Regulator]] = defaultdict(list)
+        for reg in regs:
+            for desig in reg.assigned_designators:
+                result[desig].append(reg)
+            for desig, reg_list in self._get_designator_reg_list(reg.children).items():
+                result[desig].extend(reg_list)
+        return dict(result)
+
+    def _find_regulator_owning(self, lst: list[Regulator], designator: str) -> Regulator | None:
+        for reg in lst:
+            if designator in reg.assigned_designators:
+                return reg
+            found = self._find_regulator_owning(reg.children, designator)
+            if found:
+                return found
+        return None
 
     def _replace_regulator(self, lst: list[Regulator], target: Regulator, replacement: Regulator) -> bool:
         for i, r in enumerate(lst):
