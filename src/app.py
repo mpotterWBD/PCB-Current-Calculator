@@ -463,12 +463,13 @@ class FilePickerScreen(ModalScreen):
 
     BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
 
-    def __init__(self, mode: str, title: str, start_path: Path, initialfile: str = "components.json") -> None:
+    def __init__(self, mode: str, title: str, start_path: Path, initialfile: str = "components.json", suffix: str = ".json") -> None:
         super().__init__()
         self._mode = mode          # "open" | "save"
         self._fp_title = title
         self._start = start_path
         self._initialfile = initialfile
+        self._suffix = suffix
         self._current_dir: Path = start_path
 
     def compose(self) -> ComposeResult:
@@ -518,8 +519,8 @@ class FilePickerScreen(ModalScreen):
         if not name:
             self.app.notify("Enter a filename.", severity="error")
             return
-        if not name.lower().endswith(".json"):
-            name += ".json"
+        if not name.lower().endswith(self._suffix):
+            name += self._suffix
         self.dismiss(str(self._current_dir / name))
 
 
@@ -602,6 +603,7 @@ class PCBCurrentCalculatorApp(App):
                                 yield Button("+ Child", id="btn_add_child_reg", variant="default")
                                 yield Button("Edit", id="btn_edit_reg", variant="warning")
                                 yield Button("Delete", id="btn_delete_reg", variant="error")
+                                yield Button("Export PDF", id="btn_export_pdf", variant="success")
                             with Horizontal(id="reg_split"):
                                 with Vertical(id="reg_tree_panel"):
                                     yield PowerTree("Power Tree", id="reg_tree")
@@ -703,6 +705,8 @@ class PCBCurrentCalculatorApp(App):
             self._action_delete_reg()
         elif event.button.id == "btn_toggle_assign":
             self._action_toggle_assign()
+        elif event.button.id == "btn_export_pdf":
+            self._action_export_pdf()
 
     def action_add_component(self) -> None:
         def handle_result(component: Component | None) -> None:
@@ -1140,6 +1144,292 @@ class PCBCurrentCalculatorApp(App):
             if self._replace_regulator(r.children, target, replacement):
                 return True
         return False
+
+    def _action_export_pdf(self) -> None:
+        if not self._regulators:
+            self.notify("No regulators to export.", severity="warning")
+            return
+        start = self._current_file.parent if self._current_file else Path.cwd()
+        stem = self._current_file.stem if self._current_file else "power_tree"
+        initial = f"{stem}_power_report.pdf"
+
+        def _handle(path: str | None) -> None:
+            if not path:
+                return
+            try:
+                self._generate_pdf(Path(path))
+                self.notify(f"PDF saved → {Path(path).name}", title="Export Complete")
+            except ImportError:
+                self.notify(
+                    "reportlab is required for PDF export.\nRun: pip install reportlab",
+                    severity="error",
+                    title="Missing Dependency",
+                )
+            except Exception as exc:
+                self.notify(f"PDF export failed: {exc}", severity="error")
+
+        self.push_screen(
+            FilePickerScreen("save", "Export Power Tree Report (PDF)", start_path=start,
+                             initialfile=initial, suffix=".pdf"),
+            _handle,
+        )
+
+    def _generate_pdf(self, path: Path) -> None:  # noqa: C901
+        from datetime import datetime
+
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+        from reportlab.lib.units import mm
+        from reportlab.platypus import (
+            HRFlowable,
+            KeepTogether,
+            Paragraph,
+            SimpleDocTemplate,
+            Spacer,
+            Table,
+            TableStyle,
+        )
+
+        PAGE_W, _ = A4
+        L_MAR = R_MAR = 20 * mm
+        CONTENT_W = PAGE_W - L_MAR - R_MAR   # ~170 mm
+
+        doc = SimpleDocTemplate(
+            str(path), pagesize=A4,
+            leftMargin=L_MAR, rightMargin=R_MAR,
+            topMargin=20 * mm, bottomMargin=20 * mm,
+        )
+
+        base = getSampleStyleSheet()
+        S = {
+            "title":    ParagraphStyle("rpt_title",   parent=base["Title"],
+                                       fontSize=20, spaceAfter=2 * mm),
+            "subtitle": ParagraphStyle("rpt_sub",     parent=base["Normal"],
+                                       fontSize=10, spaceAfter=5 * mm,
+                                       textColor=colors.HexColor("#555555")),
+            "section":  ParagraphStyle("rpt_section", parent=base["Heading1"],
+                                       fontSize=13, spaceBefore=6 * mm, spaceAfter=2 * mm,
+                                       textColor=colors.HexColor("#2c3e50")),
+            "reg0":     ParagraphStyle("rpt_reg0",    parent=base["Heading2"],
+                                       fontSize=11, spaceBefore=5 * mm, spaceAfter=1 * mm,
+                                       leftIndent=0),
+            "reg1":     ParagraphStyle("rpt_reg1",    parent=base["Heading2"],
+                                       fontSize=10, spaceBefore=4 * mm, spaceAfter=1 * mm,
+                                       leftIndent=8 * mm),
+            "reg2":     ParagraphStyle("rpt_reg2",    parent=base["Heading2"],
+                                       fontSize=9,  spaceBefore=3 * mm, spaceAfter=1 * mm,
+                                       leftIndent=16 * mm),
+            "normal":   base["Normal"],
+            "small":    ParagraphStyle("rpt_small",   parent=base["Normal"], fontSize=8),
+        }
+
+        # Wrap a flowable in a left-indent spacer column
+        def indented(flowable, indent_mm: float):
+            if indent_mm <= 0:
+                return flowable
+            t = Table(
+                [["", flowable]],
+                colWidths=[indent_mm * mm, CONTENT_W - indent_mm * mm],
+            )
+            t.setStyle(TableStyle([
+                ("VALIGN",       (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING",  (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING",   (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING",(0, 0), (-1, -1), 0),
+            ]))
+            return t
+
+        def prop_table(rows: list[tuple[str, str]], indent_mm: float) -> Table:
+            cw1 = 44 * mm
+            cw2 = CONTENT_W - cw1 - indent_mm * mm
+            t = Table([[k, v] for k, v in rows], colWidths=[cw1, cw2])
+            t.setStyle(TableStyle([
+                ("FONTSIZE",       (0, 0), (-1, -1), 8),
+                ("FONTNAME",       (0, 0), (0, -1), "Helvetica-Bold"),
+                ("GRID",           (0, 0), (-1, -1), 0.25, colors.HexColor("#cccccc")),
+                ("ROWBACKGROUNDS", (0, 0), (-1, -1),
+                 [colors.white, colors.HexColor("#f5f7fa")]),
+                ("LEFTPADDING",    (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING",   (0, 0), (-1, -1), 5),
+                ("TOPPADDING",     (0, 0), (-1, -1), 2),
+                ("BOTTOMPADDING",  (0, 0), (-1, -1), 2),
+            ]))
+            return t
+
+        def comp_table(comps: list[Component], indent_mm: float) -> Table:
+            cw1 = 26 * mm
+            cw3 = 22 * mm
+            cw4 = 26 * mm
+            cw2 = CONTENT_W - cw1 - cw3 - cw4 - indent_mm * mm
+            data = [["Designator", "Part Number", "Voltage (V)", "Current (mA)"]]
+            for c in comps:
+                suffix = "  Σ" if c.sub_elements else ""
+                data.append([c.designator, c.part_number,
+                              f"{c.voltage:.2f}", f"{c.total_current_ma:.1f}{suffix}"])
+            t = Table(data, colWidths=[cw1, cw2, cw3, cw4])
+            t.setStyle(TableStyle([
+                ("BACKGROUND",    (0, 0), (-1, 0), colors.HexColor("#34495e")),
+                ("TEXTCOLOR",     (0, 0), (-1, 0), colors.white),
+                ("FONTNAME",      (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE",      (0, 0), (-1, -1), 8),
+                ("GRID",          (0, 0), (-1, -1), 0.25, colors.HexColor("#aaaaaa")),
+                ("ROWBACKGROUNDS",(0, 1), (-1, -1),
+                 [colors.white, colors.HexColor("#ecf0f1")]),
+                ("ALIGN",         (2, 0), (-1, -1), "RIGHT"),
+                ("LEFTPADDING",   (0, 0), (-1, -1), 4),
+                ("RIGHTPADDING",  (0, 0), (-1, -1), 4),
+                ("TOPPADDING",    (0, 0), (-1, -1), 2),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ]))
+            return t
+
+        story = []
+
+        # ── Title ──────────────────────────────────────────────────────────
+        project = self._current_file.stem if self._current_file else "Untitled Project"
+        story.append(Paragraph("PCB Power Tree Report", S["title"]))
+        story.append(Paragraph(
+            f"Project: <b>{project}</b> &nbsp;│&nbsp; "
+            f"Generated: {datetime.now().strftime('%Y-%m-%d  %H:%M')}",
+            S["subtitle"],
+        ))
+        story.append(HRFlowable(width="100%", thickness=1.5,
+                                color=colors.HexColor("#2c3e50")))
+        story.append(Spacer(1, 5 * mm))
+
+        # ── Supply Summary ─────────────────────────────────────────────────
+        story.append(Paragraph("Supply Summary", S["section"]))
+        rail_totals: dict[float, float] = defaultdict(float)
+        for comp in self._components:
+            rail_totals[comp.voltage] += comp.total_current_ma
+
+        if rail_totals:
+            sdata = [["Rail", "Total Current (mA)", "Total Current (A)"]]
+            for voltage in sorted(rail_totals):
+                tma = rail_totals[voltage]
+                sdata.append([f"{voltage:.2f} V", f"{tma:.1f}", f"{tma / 1000:.3f}"])
+            st = Table(sdata, colWidths=[50 * mm, 60 * mm, 60 * mm])
+            st.setStyle(TableStyle([
+                ("BACKGROUND",    (0, 0), (-1, 0), colors.HexColor("#2c3e50")),
+                ("TEXTCOLOR",     (0, 0), (-1, 0), colors.white),
+                ("FONTNAME",      (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE",      (0, 0), (-1, -1), 9),
+                ("GRID",          (0, 0), (-1, -1), 0.4, colors.HexColor("#aaaaaa")),
+                ("ROWBACKGROUNDS",(0, 1), (-1, -1),
+                 [colors.white, colors.HexColor("#f0f4f8")]),
+                ("ALIGN",         (1, 0), (-1, -1), "RIGHT"),
+                ("LEFTPADDING",   (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING",  (0, 0), (-1, -1), 6),
+                ("TOPPADDING",    (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ]))
+            story.append(st)
+
+        story.append(Spacer(1, 6 * mm))
+
+        # ── Power Tree ─────────────────────────────────────────────────────
+        story.append(Paragraph("Power Tree", S["section"]))
+        story.append(HRFlowable(width="100%", thickness=0.5,
+                                color=colors.HexColor("#aaaaaa")))
+        story.append(Spacer(1, 3 * mm))
+
+        def render_reg(reg: Regulator, depth: int) -> None:
+            load        = reg.load_current_ma(self._components)
+            util        = reg.utilization_pct(self._components)
+            pdiss       = reg.power_dissipation_mw(self._components)
+            tj          = reg.junction_temp_c(self._components)
+            eff         = reg.effective_efficiency_pct()
+            iin         = reg.input_current_ma(self._components)
+            headroom    = reg.iout_max_ma - load
+            underloaded = reg.imin_ma > 0 and load < reg.imin_ma
+            overloaded  = util >= 100
+
+            if overloaded:
+                status_txt = " ⚠ OVERLOADED"
+                hdr_color  = "#c0392b"
+            elif underloaded:
+                status_txt = f" ⚠ UNDERLOAD ({load:.0f} &lt; {reg.imin_ma:.0f} mA)"
+                hdr_color  = "#c0392b"
+            elif util >= 70:
+                status_txt = ""
+                hdr_color  = "#e67e22"
+            else:
+                status_txt = ""
+                hdr_color  = "#27ae60"
+
+            indent_mm = depth * 8
+            hdr_style = S[f"reg{min(depth, 2)}"]
+            hdr_html = (
+                f'<font color="{hdr_color}"><b>{reg.designator} \u2014 {reg.part_number}</b>'
+                f"  &nbsp;\u2502&nbsp;  {reg.vin:.1f} V \u2192 {reg.vout:.1f} V"
+                f"  &nbsp;\u2502&nbsp;  {load:.0f} / {reg.iout_max_ma:.0f} mA ({util:.0f}%)"
+                f"{status_txt}</font>"
+            )
+            hdr_para = Paragraph(hdr_html, hdr_style)
+
+            # Properties
+            props: list[tuple[str, str]] = [
+                ("Type",         f"{reg.conv_type} / {reg.reg_type}"),
+                ("Vin \u2192 Vout", f"{reg.vin:.2f} V \u2192 {reg.vout:.2f} V"),
+                ("Max Output",   f"{reg.iout_max_ma:.1f} mA"),
+            ]
+            if reg.imin_ma > 0:
+                below_s = "  \u26a0 BELOW MINIMUM" if underloaded else ""
+                props.append(("Min Output", f"{reg.imin_ma:.1f} mA{below_s}"))
+            auto_note = "  (auto)" if reg.reg_type == "Linear" and reg.efficiency_pct == 0 else ""
+            props += [
+                ("Load Current",  f"{load:.1f} mA  ({util:.1f}%)"),
+                ("Headroom",      f"{headroom:.1f} mA"),
+                ("Input Current", f"{iin:.1f} mA"),
+                ("Efficiency",    f"{eff:.1f}%{auto_note}"),
+                ("Power Diss.",   f"{pdiss:.1f} mW"),
+            ]
+            theta = reg._effective_theta_ja()
+            method_labels = {
+                "theta_ja": "\u03b8JA",
+                "derating": f"Derating ({reg.derating_mw_per_c:.1f} mW/\u00b0C)",
+                "tj_pd":    f"Tj/Pd ({reg.tj_max_c:.0f} \u00b0C / {reg.pd_max_mw:.0f} mW)",
+                "none":     "None",
+            }
+            ml = method_labels.get(reg.thermal_method, reg.thermal_method)
+            props.append(("Thermal",
+                          f"{theta:.1f} \u00b0C/W  [{ml}]" if theta > 0 else f"N/A  [{ml}]"))
+            if tj is not None:
+                props.append(("Junction Temp", f"{tj:.1f} \u00b0C"))
+            props.append(("Quiescent", f"{reg.quiescent_ma:.1f} mA"))
+
+            ptbl = prop_table(props, indent_mm)
+
+            # Assigned components for this rail
+            assigned_comps = [
+                c for c in self._components
+                if c.designator in reg.assigned_designators
+                and abs(c.voltage - reg.vout) < 0.05
+            ]
+
+            block: list = [hdr_para, indented(ptbl, indent_mm)]
+            if assigned_comps:
+                comp_hdr = Paragraph(
+                    "<b>Assigned Components</b>",
+                    ParagraphStyle("ch", parent=S["small"],
+                                   spaceBefore=2 * mm, spaceAfter=1 * mm,
+                                   leftIndent=indent_mm * mm),
+                )
+                block.append(comp_hdr)
+                block.append(indented(comp_table(assigned_comps, indent_mm), indent_mm))
+            block.append(Spacer(1, 3 * mm))
+
+            story.append(KeepTogether(block))
+
+            for child in reg.children:
+                render_reg(child, depth + 1)
+
+        for reg in self._regulators:
+            render_reg(reg, 0)
+
+        doc.build(story)
 
     def _remove_regulator(self, lst: list[Regulator], target: Regulator) -> bool:
         for i, r in enumerate(lst):

@@ -102,6 +102,20 @@
       "voltage": 12.0,
       "current_ma": 33.0,
       "sub_elements": []
+    },
+    {
+      "designator": "D15",
+      "part_number": "SM0805GCL",
+      "voltage": -5.0,
+      "current_ma": 31.0,
+      "sub_elements": []
+    },
+    {
+      "designator": "R48",
+      "part_number": "Bleed Resistor",
+      "voltage": -5.0,
+      "current_ma": 106.0,
+      "sub_elements": []
     }
   ],
   "regulators": [
@@ -147,10 +161,10 @@
             "U10",
             "U9",
             "U7",
-            "U8",
             "U2",
             "U11",
-            "D13"
+            "D13",
+            "U8"
           ],
           "children": []
         },
@@ -172,7 +186,35 @@
           "quiescent_ma": 0.12,
           "imin_ma": 150.0,
           "assigned_designators": [
-            "U11"
+            "U11",
+            "D15",
+            "R48"
+          ],
+          "children": []
+        },
+        {
+          "designator": "U15",
+          "part_number": "MAX17501AATB+T",
+          "conv_type": "DC/DC",
+          "reg_type": "Switching",
+          "vin": 12.0,
+          "vout": 3.3,
+          "iout_max_ma": 500.0,
+          "efficiency_pct": 90.0,
+          "thermal_method": "none",
+          "theta_ja": 0.0,
+          "derating_mw_per_c": 0.0,
+          "tj_max_c": 0.0,
+          "pd_max_mw": 0.0,
+          "ambient_temp_c": 25.0,
+          "quiescent_ma": 6.75,
+          "imin_ma": 0.0,
+          "assigned_designators": [
+            "U3",
+            "U4",
+            "U5",
+            "U6",
+            "U1"
           ],
           "children": []
         }
