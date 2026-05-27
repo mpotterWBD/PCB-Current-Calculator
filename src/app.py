@@ -64,7 +64,13 @@ class Regulator:
 
     def load_current_ma(self, comps: list[Component]) -> float:
         """Total current drawn from this regulator's output rail (excludes quiescent)."""
-        direct = sum(c.total_current_ma for c in comps if c.designator in self.assigned_designators)
+        # Match on both designator AND voltage so that dual-supply components
+        # (same designator, different voltage entries) are only counted once per rail.
+        direct = sum(
+            c.total_current_ma for c in comps
+            if c.designator in self.assigned_designators
+            and abs(c.voltage - self.vout) < 0.05
+        )
         child_input = sum(r.input_current_ma(comps) for r in self.children)
         return direct + child_input
 
